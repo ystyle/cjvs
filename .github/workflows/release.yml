@@ -125,6 +125,9 @@ jobs:
     concurrency:
       group: publish-aur
       cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Install tools
         run: |
@@ -139,20 +142,23 @@ jobs:
             echo "::error::未配置 AUR_SSH_PRIVATE_KEY secret（仓库 Settings → Secrets and variables → Actions）"
             exit 1
           fi
-          install -d -m 700 ~/.ssh
-          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" | sed 's/\r$//' > ~/.ssh/aur
-          chmod 600 ~/.ssh/aur
-          ssh-keyscan -t ed25519 aur.archlinux.org > ~/.ssh/known_hosts
+          ssh_dir="$HOME/.ssh"
+          install -d -m 700 "$ssh_dir"
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" | sed 's/\r$//' > "$ssh_dir/aur"
+          chmod 600 "$ssh_dir/aur"
+          ssh-keyscan -t ed25519 aur.archlinux.org > "$ssh_dir/known_hosts"
           # 固定 AUR 官方 Ed25519 主机指纹，防止中间人攻击
-          ssh-keygen -lf ~/.ssh/known_hosts | grep -qF 'SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4'
-          cat > ~/.ssh/config <<'EOF'
+          ssh-keygen -lf "$ssh_dir/known_hosts" | grep -qF 'SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4'
+          # 容器里 $HOME 与 passwd 家目录可能不同，配置文件用绝对路径并显式 -F 指定
+          cat > "$ssh_dir/config" <<EOF
           Host aur.archlinux.org
             User aur
-            IdentityFile ~/.ssh/aur
+            IdentityFile $ssh_dir/aur
             IdentitiesOnly yes
             StrictHostKeyChecking yes
-            UserKnownHostsFile ~/.ssh/known_hosts
+            UserKnownHostsFile $ssh_dir/known_hosts
           EOF
+          echo "GIT_SSH_COMMAND=ssh -F $ssh_dir/config -o BatchMode=yes" >> "$GITHUB_ENV"
 
       - name: Update AUR package
         env:
