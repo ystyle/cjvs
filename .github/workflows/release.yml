@@ -114,3 +114,120 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: gh release upload "$TAG" dist/* --repo "${{ github.repository }}" --clobber
+
+  publish-aur:
+    needs: build-linux
+    runs-on: ubuntu-26.04
+    container:
+      image: archlinux:base
+    permissions:
+      contents: read
+    concurrency:
+      group: publish-aur
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install tools
+        run: |
+          pacman -Syu --noconfirm --needed git openssh curl
+          useradd -m builder
+
+      - name: Configure AUR SSH
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${AUR_SSH_PRIVATE_KEY:-}" ]]; then
+            echo "::error::未配置 AUR_SSH_PRIVATE_KEY secret（仓库 Settings → Secrets and variables → Actions）"
+            exit 1
+          fi
+          ssh_dir="$HOME/.ssh"
+          install -d -m 700 "$ssh_dir"
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" | sed 's/\r$//' > "$ssh_dir/aur"
+          chmod 600 "$ssh_dir/aur"
+          ssh-keyscan -t ed25519 aur.archlinux.org > "$ssh_dir/known_hosts"
+          # 固定 AUR 官方 Ed25519 主机指纹，防止中间人攻击
+          ssh-keygen -lf "$ssh_dir/known_hosts" | grep -qF 'SHA256:RFzBCUItH9LZS0cKB5UE6ceAYhBD5C8GeOBip8Z11+4'
+          # 容器里 $HOME 与 passwd 家目录可能不同，配置文件用绝对路径并显式 -F 指定
+          cat > "$ssh_dir/config" <<EOF
+          Host aur.archlinux.org
+            User aur
+            IdentityFile $ssh_dir/aur
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            UserKnownHostsFile $ssh_dir/known_hosts
+          EOF
+          echo "GIT_SSH_COMMAND=ssh -F $ssh_dir/config -o BatchMode=yes" >> "$GITHUB_ENV"
+
+      - name: Update AUR package
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
+            echo "::error::tag $TAG 不是 vX.Y.Z 形式，无法生成 AUR 包"
+            exit 1
+          fi
+          pkgver="${TAG#v}"
+
+          # 校验已上传 Release 的 Linux 资产，保证 sha256 与 PKGBUILD 的 source 一致
+          curl -fsSL -o /tmp/cjvs.zip "https://github.com/${REPO}/releases/download/${TAG}/cjvs_${TAG}_linux_amd64.zip"
+          sha256="$(sha256sum /tmp/cjvs.zip | awk '{print $1}')"
+
+          work=/tmp/aur-repo
+          rm -rf "$work"
+          git clone "ssh://aur@aur.archlinux.org/cjvs-bin.git" "$work"
+          cd "$work"
+          git config user.name "YSTYLE-L.X.Y"
+          git config user.email "lxy5266@live.com"
+
+          old_pkgver="$(sed -n 's/^pkgver=//p' PKGBUILD 2>/dev/null || true)"
+          old_pkgrel="$(sed -n 's/^pkgrel=//p' PKGBUILD 2>/dev/null || true)"
+
+          generate_pkgbuild() {
+            cat > PKGBUILD <<EOF
+          # Maintainer: YSTYLE <lxy5266@live.com>
+
+          pkgname=cjvs-bin
+          pkgver=${pkgver}
+          pkgrel=${1}
+          pkgdesc="仓颉Cangjie版本切换工具"
+          arch=('x86_64')
+          url="https://github.com/ystyle/cjvs"
+          license=('MulanPSL2')
+          depends=('openssl')
+          provides=('cjvs')
+          conflicts=('cjvs')
+          source=("https://github.com/ystyle/cjvs/releases/download/v\${pkgver}/cjvs_v\${pkgver}_linux_amd64.zip")
+          sha256sums=('${sha256}')
+
+          package() {
+            install -Dm755 cjvs "\$pkgdir/usr/bin/cjvs"
+          }
+          EOF
+          }
+
+          if [[ "$old_pkgver" == "$pkgver" ]]; then
+            generate_pkgbuild "${old_pkgrel:-1}"
+            if git diff --quiet -- PKGBUILD; then
+              echo "AUR 已是最新：${pkgver}-${old_pkgrel}，无需提交"
+              exit 0
+            fi
+            # 同一版本重新发布（如重跑工作流）：递增 pkgrel
+            pkgrel=$(( ${old_pkgrel:-1} + 1 ))
+          else
+            pkgrel=1
+          fi
+          generate_pkgbuild "$pkgrel"
+
+          # makepkg 不允许 root 运行，用普通用户生成 .SRCINFO
+          mkdir -p /tmp/srcinfo
+          cp PKGBUILD /tmp/srcinfo/PKGBUILD
+          chown -R builder:builder /tmp/srcinfo
+          runuser -u builder -- bash -c 'cd /tmp/srcinfo && makepkg --printsrcinfo' > .SRCINFO
+
+          git add PKGBUILD .SRCINFO
+          git commit -m "feat: 更新${pkgver}"
+          git push origin HEAD:master

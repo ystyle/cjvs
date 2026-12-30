@@ -3,13 +3,12 @@ package cjvs.tools
 import std.fs.{Path, Directory, File, OpenMode, exists}
 import std.collection.{ArrayList, HashMap}
 import std.env.{getVariable, getCommand}
+import std.process.{executeWithOutput}
 import stdx.encoding.json.stream.*
 import stdx.net.http.{ClientBuilder, Client}
 import stdx.net.tls.*
 import stdx.net.tls.common.*
-import stdx.compress.zlib.{DecompressInputStream, WrapType}
 import ystyle::zip.*
-import ystyle::tar.Reader as TarReader
 import cjvs.model.Version
 import cjvs.config.defaultConfig
 
@@ -132,12 +131,12 @@ public func uncompress(ext: String, source: String, target: String): Unit {
             reader.extractAll(target)
             reader.close()
         case "tar.gz" =>
-            let inFile = File(source, OpenMode.Read)
-            let gzReader = DecompressInputStream(inFile, wrap: WrapType.GzipFormat)
-            let reader = TarReader(gzReader)
-            reader.extractAll(target)
-            gzReader.close()
-            inFile.close()
+            // ystyle::tar 1.1.0 会把 PAX 的 atime 错当成文件名，真实 SDK 归档无法正确解压，
+            // 这里沿用系统 tar 命令（Linux/macOS 均自带，且能正确处理 PAX、符号链接和权限）
+            let (status, _, outerr) = executeWithOutput("tar", ["-zxf", source, "-C", target])
+            if (status != 0) {
+                throw Exception("Failed to extract ${source}: ${String.fromUtf8(outerr)}")
+            }
         case _ => println("unsupported file format: ${ext}")
     }
 }
