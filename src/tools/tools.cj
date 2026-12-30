@@ -1,6 +1,6 @@
 package cjvs.tools
 
-import std.fs.{Path, Directory, File, OpenMode, exists}
+import std.fs.{Path, Directory, File, FileInfo, OpenMode, SymbolicLink, exists, removeIfExists}
 import std.collection.{ArrayList, HashMap}
 import std.env.{getVariable, getCommand}
 import stdx.encoding.json.stream.*
@@ -9,7 +9,7 @@ import stdx.net.tls.*
 import stdx.net.tls.common.*
 import stdx.compress.zlib.{DecompressInputStream, WrapType}
 import ystyle::zip.*
-import ystyle::tar.Reader as TarReader
+import ystyle::tar.{Reader as TarReader, TarException, TYPE_DIR, TYPE_LINK, TYPE_SYMLINK}
 import cjvs.model.Version
 import cjvs.config.defaultConfig
 
@@ -132,12 +132,69 @@ public func uncompress(ext: String, source: String, target: String): Unit {
             reader.extractAll(target)
             reader.close()
         case "tar.gz" =>
-            let inFile = File(source, OpenMode.Read)
-            let gzReader = DecompressInputStream(inFile, wrap: WrapType.GzipFormat)
-            let reader = TarReader(gzReader)
-            reader.extractAll(target)
-            gzReader.close()
-            inFile.close()
+            extractTarGz(source, target)
         case _ => println("unsupported file format: ${ext}")
+    }
+}
+
+// ystyle::tar 1.1.0 的 extractAll 会对已存在的目录调用 Directory.create 并抛 FSException，
+// 这里直接基于 Reader 逐条解压，目录已存在时跳过创建
+@When[os == "Linux" || os == "macOS"]
+func ensureDirectory(path: Path): Unit {
+    if (!exists(path)) {
+        Directory.create(path, recursive: true)
+    }
+}
+
+@When[os == "Linux" || os == "macOS"]
+func extractTarGz(source: String, target: String): Unit {
+    let inFile = File(source, OpenMode.Read)
+    let gzReader = DecompressInputStream(inFile, wrap: WrapType.GzipFormat)
+    let reader = TarReader(gzReader)
+    try {
+        ensureDirectory(Path(target))
+        while (true) {
+            let hdr = try {
+                reader.next()
+            } catch (e: TarException) {
+                break
+            }
+
+            let fullPath = Path(target).join(hdr.name)
+            if (hdr.typeflag == TYPE_DIR) {
+                ensureDirectory(fullPath)
+                continue
+            }
+
+            let parent = fullPath.parent
+            if (parent.toString() != "") {
+                ensureDirectory(parent)
+            }
+            if (hdr.typeflag == TYPE_SYMLINK) {
+                if (exists(fullPath)) {
+                    removeIfExists(fullPath, recursive: true)
+                }
+                SymbolicLink.create(fullPath, to: Path(hdr.linkname))
+                continue
+            }
+            if (hdr.typeflag == TYPE_LINK) {
+                continue
+            }
+
+            let outFile = File(fullPath, OpenMode.Write)
+            if (hdr.size > 0) {
+                var buf = Array<Byte>(hdr.size, repeat: 0u8)
+                let n = reader.read(buf)
+                let actual = if (n < hdr.size) { buf.clone(0..n) } else { buf }
+                outFile.write(actual)
+            }
+            outFile.close()
+            if ((hdr.mode & 0o111) != 0) {
+                _ = FileInfo(fullPath).setExecutable(true)
+            }
+        }
+    } finally {
+        gzReader.close()
+        inFile.close()
     }
 }
