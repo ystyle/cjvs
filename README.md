@@ -1,7 +1,8 @@
 ### cjvs
-仓颉版本管理工具，类似nvm，目前支持linux、macos、windows平台。解压内建（zip 用 `ystyle::zip`，tar.gz 用 `ystyle::tar` + zlib 流式解压），不依赖系统 `tar` 命令
+仓颉版本管理工具，类似nvm，目前支持linux、macos、windows平台。zip 用 `ystyle::zip` 内建解压；Linux/macOS 的 tar.gz 使用系统 `tar` 命令解压（可正确处理 PAX 格式、符号链接与权限）
 
 更新日志:
+> - 2026-12-30 v0.4.4 修复 Linux/macOS 下安装真实 SDK tar.gz 失败的问题（`ystyle::tar` 的 PAX 头解析错误）；tar.gz 恢复使用系统 `tar` 命令，正确保留 PAX、符号链接与可执行权限
 > - 2026-12-30 v0.4.3 修复 Linux/macOS 下 tar.gz 安装时临时目录已存在导致的 FSException（自 v0.4.1 引入）；tar.gz 解压补齐符号链接与可执行权限；发版自动同步更新 AUR 包
 > - 2026-10-06 v0.4.2 修复 `cjvs stdx ls` 不显示已安装库类型（新老目录结构都识别）；`cjvs env` 与 `cjvs stdx` 用法输出补全参数说明与示例；README 补「配置文件与索引源」「stdx 在线安装」「交叉编译/异平台 SDK」等章节
 > - 2026-08-04 v0.4.1 解压改为内建（`ystyle::tar` + zlib 流式解压），不再依赖系统 `tar` 命令；发布包名统一为 `cjvs_v{version}_{platform}.zip`；修复 macOS 构建
